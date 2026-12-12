@@ -1,0 +1,7 @@
+
+venv/
+__pycache__/
+*.pyc
+SMSSpamCollection
+SMSSpamCollection.zip
+data_new/
