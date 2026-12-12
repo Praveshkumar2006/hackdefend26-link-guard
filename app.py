@@ -13,7 +13,7 @@ st.set_page_config(
 )
 
 # Website heading
-st.title("🛡️ ScamSathi AI")
+st.title("🛡️ ScamSathi AI – Your Digital Safety Partner")
 st.subheader("AI-Powered Scam Detection System")
 
 st.write(
