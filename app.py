@@ -696,7 +696,6 @@ with scanner_tab:
         unsafe_allow_html=True,
     )
 
-
     message = st.text_area(
         "SMS message",
         key="draft_message",
@@ -716,7 +715,6 @@ with scanner_tab:
     with clear_col:
         st.button("Clear", width="stretch", on_click=clear_draft_message)
 
-
     WARNING_SIGNS = [
         "urgent", "verify your account", "click here", "claim your prize",
         "won a lottery", "bank details", "password", "otp", "free gift",
@@ -725,7 +723,6 @@ with scanner_tab:
     ]
 
     MAX_LINKS_PER_MESSAGE = 5
-
 
     def extract_indicators(text, links):
         lowered = text.lower()
@@ -738,7 +735,7 @@ with scanner_tab:
 
         return indicators
 
-if analyze:
+    if analyze:
         cleaned = message.strip()
         if not cleaned:
             st.warning("Paste an SMS message before analyzing.")
@@ -942,7 +939,6 @@ if analyze:
             if st.session_state.generated_safe_replies:
                 for index, reply in enumerate(result["replies"], start=1):
                     st.markdown(f"{index}. {html.escape(reply)}")
-
 
     st.markdown("</div>", unsafe_allow_html=True)
 
