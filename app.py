@@ -160,7 +160,13 @@ if st.button("🛡️ Analyze Message"):
             )
 
             st.subheader("🔎 Why was this message flagged?")
+            st.subheader("🛡️ Safety Recommendations")
 
+            st.info(
+    "Do not click suspicious links or share your OTP, "
+    "password, or banking details. Verify unexpected "
+    "requests through the official website or phone number."
+)
             if detected_signs:
                 for sign in detected_signs:
                     st.warning(f"Suspicious indicator: {sign}")
