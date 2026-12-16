@@ -1,10 +1,12 @@
 import datetime
+import os
 import re
 
 import joblib
 import pandas as pd
 import streamlit as st
 
+from link_checker import check_link_with_virustotal, extract_links
 
 st.set_page_config(
     page_title="ScamSathi AI",
@@ -31,29 +33,39 @@ st.markdown(
     """
     <style>
     :root {
-        --ink: #172a3a;
-        --muted: #66768a;
-        --navy: #12354a;
-        --teal: #087d78;
-        --cream: #f4f7f6;
-        --line: #dde7e5;
-        --white: #ffffff;
+        --ink: #e8f0f3;
+        --muted: #9bacb7;
+        --navy: #e8f0f3;
+        --teal: #62d2c2;
+        --cream: #0c151b;
+        --line: #293a44;
+        --white: #13212a;
     }
 
     .stApp {
         background:
-            radial-gradient(circle at 92% 4%, rgba(45, 167, 157, 0.12), transparent 22rem),
-            linear-gradient(180deg, #fbfdfc 0%, #f3f7f6 100%);
+            radial-gradient(circle at 92% 4%, rgba(35, 155, 143, 0.15), transparent 22rem),
+            linear-gradient(180deg, #0b141a 0%, #101c23 100%);
         color: var(--ink);
         font-family: "DM Sans", sans-serif;
     }
 
     [data-testid="stHeader"] {
-        background: transparent;
+        background: rgba(11, 20, 26, 0.92);
     }
 
     [data-testid="stToolbar"], #MainMenu, footer {
         visibility: hidden;
+    }
+
+    [data-testid="stAppViewContainer"], [data-testid="stMain"] {
+        background: transparent;
+        color: var(--ink);
+    }
+
+    .stMarkdown, .stText, .stCaptionContainer, label,
+    [data-testid="stWidgetLabel"] p {
+        color: var(--ink);
     }
 
     .block-container {
@@ -86,20 +98,20 @@ st.markdown(
         display: grid;
         place-items: center;
         border-radius: 13px;
-        background: var(--navy);
-        color: white;
-        box-shadow: 0 8px 20px rgba(18, 53, 74, 0.16);
+        background: #62d2c2;
+        color: #0d1a20;
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
     }
 
     .status-pill {
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        border: 1px solid #d5e7e3;
-        background: rgba(255, 255, 255, 0.82);
+        border: 1px solid #30464f;
+        background: rgba(19, 33, 42, 0.88);
         border-radius: 999px;
         padding: 8px 13px;
-        color: #557066;
+        color: #a7c0c2;
         font-size: 13px;
         font-weight: 600;
     }
@@ -147,13 +159,13 @@ st.markdown(
     }
 
     .trust-card {
-        background: rgba(255, 255, 255, 0.78);
+        background: rgba(19, 33, 42, 0.88);
         border: 1px solid var(--line);
         border-radius: 20px;
         padding: 22px;
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        box-shadow: 0 16px 40px rgba(28, 65, 72, 0.07);
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
     }
 
     .trust-item {
@@ -184,9 +196,9 @@ st.markdown(
 
     .scanner-card, .history-card {
         border: 1px solid var(--line);
-        background: rgba(255, 255, 255, 0.94);
+        background: rgba(19, 33, 42, 0.96);
         border-radius: 22px;
-        box-shadow: 0 18px 50px rgba(28, 65, 72, 0.07);
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
     }
 
     .scanner-card {
@@ -225,23 +237,16 @@ st.markdown(
         display: grid;
         place-items: center;
         border-radius: 50%;
-        background: #edf5f3;
+        background: #1b3439;
         color: var(--teal);
         font-size: 12px;
         font-weight: 800;
     }
 
-    .sample-label {
-        color: #708096;
-        font-size: 12px;
-        font-weight: 700;
-        margin: 12px 0 7px;
-    }
-
     div[data-testid="stTextArea"] textarea {
-        border: 1.5px solid #cfddd9;
+        border: 1.5px solid #344a54;
         border-radius: 14px;
-        background: #fbfdfc;
+        background: #0d181e;
         color: var(--ink);
         min-height: 178px;
         font-size: 15px;
@@ -250,8 +255,8 @@ st.markdown(
     }
 
     div[data-testid="stTextArea"] textarea:focus {
-        border-color: #4b9e98;
-        box-shadow: 0 0 0 3px rgba(75, 158, 152, 0.12);
+        border-color: #62d2c2;
+        box-shadow: 0 0 0 3px rgba(98, 210, 194, 0.14);
     }
 
     div[data-testid="stTextArea"] label {
@@ -262,29 +267,29 @@ st.markdown(
     div[data-testid="stButton"] button {
         min-height: 46px;
         border-radius: 12px;
-        border: 1px solid #d7e3e0;
-        background: #ffffff;
-        color: var(--navy);
+        border: 1px solid #344a54;
+        background: #1a2a33;
+        color: var(--ink);
         font-weight: 700;
         box-shadow: none;
     }
 
     div[data-testid="stButton"] button:hover {
-        border-color: #91b9b3;
-        background: #f7fbfa;
-        color: var(--navy);
+        border-color: #62d2c2;
+        background: #203841;
+        color: var(--ink);
     }
 
     .analyze-button button {
         border: 0;
-        background: var(--navy);
-        color: white;
-        box-shadow: 0 10px 24px rgba(18, 53, 74, 0.16);
+        background: #62d2c2;
+        color: #0d1a20;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
     }
 
     .analyze-button button:hover {
-        background: #194860;
-        color: white;
+        background: #80e0d1;
+        color: #0d1a20;
         border: 0;
     }
 
@@ -293,22 +298,22 @@ st.markdown(
         border: 1px solid var(--line);
         border-radius: 18px;
         padding: 22px;
-        background: #ffffff;
+        background: #15252d;
     }
 
     .result-card.high {
         border-left: 5px solid #c84f54;
-        background: linear-gradient(135deg, #fff 60%, #fff5f5);
+        background: linear-gradient(135deg, #15252d 60%, #2a1c22);
     }
 
     .result-card.medium {
         border-left: 5px solid #d79532;
-        background: linear-gradient(135deg, #fff 60%, #fffaf0);
+        background: linear-gradient(135deg, #15252d 60%, #2a2519);
     }
 
     .result-card.low {
         border-left: 5px solid #319576;
-        background: linear-gradient(135deg, #fff 60%, #f2faf7);
+        background: linear-gradient(135deg, #15252d 60%, #172b29);
     }
 
     .result-top {
@@ -342,12 +347,12 @@ st.markdown(
         letter-spacing: 0.02em;
     }
 
-    .risk-badge.high { background: #fdebec; color: #a7383d; }
-    .risk-badge.medium { background: #fff0d5; color: #946219; }
-    .risk-badge.low { background: #e8f5ef; color: #26765c; }
+    .risk-badge.high { background: #4a252b; color: #ff9a9f; }
+    .risk-badge.medium { background: #46371e; color: #f2c36f; }
+    .risk-badge.low { background: #1d4037; color: #83d9b3; }
 
     .indicator {
-        border-top: 1px solid #edf1f0;
+        border-top: 1px solid #2a3c44;
         margin-top: 16px;
         padding-top: 14px;
     }
@@ -367,27 +372,34 @@ st.markdown(
 
     .indicator-chip {
         border-radius: 999px;
-        background: #f0f4f3;
-        color: #556a64;
+        background: #20343b;
+        color: #c1d4d4;
         font-size: 12px;
         padding: 6px 9px;
     }
 
     [data-testid="stProgress"] div > div > div {
-        background-color: #087d78;
+        background-color: #62d2c2;
     }
 
     [data-testid="stDataFrame"] {
-        border: 1px solid #edf1f0;
+        border: 1px solid #2a3c44;
         border-radius: 12px;
         overflow: hidden;
     }
 
     .disclaimer {
-        color: #82908d;
+        color: #91a5aa;
         font-size: 11px;
         line-height: 1.5;
         margin-top: 12px;
+    }
+
+    .privacy-note {
+        color: #91a5aa;
+        font-size: 12px;
+        line-height: 1.5;
+        margin: 2px 0 14px;
     }
 
     .footer {
@@ -396,8 +408,12 @@ st.markdown(
         border-top: 1px solid var(--line);
         display: flex;
         justify-content: space-between;
-        color: #7d8b97;
+        color: #91a5aa;
         font-size: 12px;
+    }
+
+    [data-testid="stDataFrame"] * {
+        color: var(--ink);
     }
 
     @media (max-width: 760px) {
@@ -438,7 +454,7 @@ st.markdown(
         <div class="brand-mark">SH</div>
         <span>ScamSathi AI</span>
       </div>
-      <div class="status-pill"><span class="status-dot"></span> Privacy-first analysis</div>
+      <div class="status-pill"><span class="status-dot"></span> Text local · link reputation lookup</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -451,14 +467,14 @@ st.markdown(
         <div class="eyebrow">Digital safety companion</div>
         <h1>Know before<br>you trust.</h1>
         <p class="hero-copy">
-          Check a suspicious SMS for scam signals, risky language, and links in seconds.
-          Your message stays in this session.
+          Check any message for scam signals and review link reputation in seconds.
+          Message text is analyzed here; when configured, links are checked with VirusTotal only when you analyze.
         </p>
       </div>
       <div class="trust-card">
-        <div class="trust-item"><span class="trust-value">AI</span><span class="trust-label">Pattern analysis</span></div>
-        <div class="trust-item"><span class="trust-value">Instant</span><span class="trust-label">Result</span></div>
-        <div class="trust-item"><span class="trust-value">Private</span><span class="trust-label">Local session</span></div>
+        <div class="trust-item"><span class="trust-value">AI</span><span class="trust-label">Text analysis</span></div>
+        <div class="trust-item"><span class="trust-value">Live</span><span class="trust-label">Link reputation</span></div>
+        <div class="trust-item"><span class="trust-value">Clear</span><span class="trust-label">Threat signals</span></div>
       </div>
     </section>
     """,
@@ -472,7 +488,7 @@ st.markdown(
     <div class="section-heading">
       <div>
         <h2>Message scanner</h2>
-        <p>Paste the full text exactly as received.</p>
+        <p>Paste the message you received. No sample messages are pre-filled.</p>
       </div>
       <div class="step">01</div>
     </div>
@@ -481,33 +497,24 @@ st.markdown(
 )
 
 
-def set_sample(text):
-    st.session_state.draft_message = text
-
-
-st.markdown('<div class="sample-label">Try an example</div>', unsafe_allow_html=True)
-sample_col1, sample_col2, sample_col3 = st.columns(3)
-with sample_col1:
-    st.button("Prize message", on_click=set_sample, args=("Congratulations! You won a cash prize. Click here to claim it within 10 minutes.",))
-with sample_col2:
-    st.button("Account alert", on_click=set_sample, args=("URGENT: Your bank account will be blocked today. Verify your account and share the OTP.",))
-with sample_col3:
-    st.button("Normal message", on_click=set_sample, args=("Hi Mom, I will be home after work at around 6 PM.",))
-
 message = st.text_area(
     "SMS message",
     key="draft_message",
-    placeholder="Paste a suspicious message here...",
+    placeholder="Paste any message or link you received...",
     height=178,
+)
+st.markdown(
+    '<div class="privacy-note">Your message is analyzed here. If it contains a link, only the link is sent to VirusTotal when you click Analyze. Don’t submit private or one-time links.</div>',
+    unsafe_allow_html=True,
 )
 
 analyze_col, clear_col = st.columns([4, 1])
 with analyze_col:
     st.markdown('<div class="analyze-button">', unsafe_allow_html=True)
-    analyze = st.button("Analyze message", type="primary", use_container_width=True)
+    analyze = st.button("Analyze message", type="primary", width="stretch")
     st.markdown("</div>", unsafe_allow_html=True)
 with clear_col:
-    clear = st.button("Clear", use_container_width=True)
+    clear = st.button("Clear", width="stretch")
 
 if clear:
     st.session_state.draft_message = ""
@@ -521,12 +528,23 @@ WARNING_SIGNS = [
     "confirm now", "suspended", "cash reward",
 ]
 
+MAX_LINKS_PER_MESSAGE = 5
 
-def extract_indicators(text):
+
+def get_virustotal_api_key():
+    api_key = os.environ.get("VT_API_KEY", "").strip()
+    if api_key:
+        return api_key
+
+    try:
+        return str(st.secrets.get("VT_API_KEY", "")).strip() or None
+    except (FileNotFoundError, KeyError):
+        return None
+
+
+def extract_indicators(text, links):
     lowered = text.lower()
     indicators = [sign for sign in WARNING_SIGNS if sign in lowered]
-
-    links = re.findall(r"https?://[^\s]+|www\.[^\s]+", text, flags=re.IGNORECASE)
     if links:
         indicators.append(f"{len(links)} link{'s' if len(links) != 1 else ''} detected")
 
@@ -541,8 +559,23 @@ if analyze:
     if not cleaned:
         st.warning("Paste an SMS message before analyzing.")
     else:
+        links = extract_links(cleaned)
+        link_results = []
+        api_key = get_virustotal_api_key()
+        if links and api_key:
+            with st.spinner("Checking links with VirusTotal..."):
+                for link in links[:MAX_LINKS_PER_MESSAGE]:
+                    try:
+                        link_results.append(check_link_with_virustotal(link, api_key))
+                    except RuntimeError as error:
+                        link_results.append({
+                            "url": link,
+                            "status": "error",
+                            "detail": str(error),
+                        })
+
         prediction = str(model.predict([cleaned])[0]).lower()
-        indicators = extract_indicators(cleaned)
+        indicators = extract_indicators(cleaned, links)
 
         spam_probability = 0.0
         if hasattr(model, "predict_proba"):
@@ -559,6 +592,31 @@ if analyze:
             base_score = spam_probability * 100
 
         risk_score = round(min(base_score + min(len(indicators) * 4, 20), 100))
+        if any(result["status"] == "malicious" for result in link_results):
+            risk_score = max(risk_score, 95)
+        elif any(result["status"] == "suspicious" for result in link_results):
+            risk_score = max(risk_score, 75)
+        if links and (
+            not api_key
+            or any(
+                result["status"] in ("pending", "not_checked", "error")
+                for result in link_results
+            )
+        ):
+            risk_score = max(risk_score, 40)
+        link_flagged = any(
+            result["status"] in ("malicious", "suspicious")
+            for result in link_results
+        )
+        text_classification = (
+            "Text pattern: potential spam"
+            if prediction == "spam"
+            else "Text pattern: no strong spam signal"
+        )
+        result_classification = (
+            "Potential scam" if link_flagged else text_classification
+        )
+
         if risk_score >= 70:
             risk_level = "high"
             risk_label = "High risk"
@@ -579,7 +637,7 @@ if analyze:
                 "Time": timestamp,
                 "Result": risk_label,
                 "Score": risk_score,
-                "Classification": "Potential spam" if prediction == "spam" else "Normal",
+                "Classification": result_classification,
             },
         )
         st.session_state.history = st.session_state.history[:20]
@@ -596,7 +654,7 @@ if analyze:
               </div>
               <div class="indicator">
                 <div class="indicator-title">
-                  {"Potential spam" if prediction == "spam" else "Normal message"} · {result_note}
+                  {result_classification} · {result_note}
                 </div>
                 {(
                     '<div class="indicator-list">' +
@@ -616,8 +674,35 @@ if analyze:
         )
         st.progress(risk_score / 100)
 
+        if links and not api_key:
+            st.warning(
+                "A link was found, but its reputation was not checked because VirusTotal is not configured. "
+                "Set the VT_API_KEY environment variable to enable link checks."
+            )
+        elif link_results:
+            st.subheader("Link reputation")
+            for result in link_results:
+                status_labels = {
+                    "malicious": "🚨 Malicious detections",
+                    "suspicious": "⚠️ Suspicious detections",
+                    "no_detections": "No detections reported",
+                    "pending": "Scan pending / unknown",
+                    "not_checked": "Not submitted",
+                    "error": "Check failed",
+                }
+                st.markdown(f"**{status_labels[result['status']]}**")
+                st.code(result["url"], language=None, wrap_lines=True)
+                if result["status"] == "error":
+                    st.error(result["detail"])
+                else:
+                    st.caption(result["detail"])
+            if len(links) > MAX_LINKS_PER_MESSAGE:
+                st.caption(
+                    f"Only the first {MAX_LINKS_PER_MESSAGE} of {len(links)} links were checked."
+                )
+
         if risk_level in ("high", "medium"):
-            st.info("Do not click links or reply. Verify the sender through an official app or phone number you already trust.")
+            st.info("Do not click suspicious links or reply. Verify the sender through an official app or phone number you already trust.")
         else:
             st.success("If the message is unexpected, verify it independently before taking action.")
 
@@ -641,8 +726,8 @@ st.markdown(
 
 if st.session_state.history:
     history_df = pd.DataFrame(st.session_state.history)
-    st.dataframe(history_df, use_container_width=True, hide_index=True)
-    if st.button("Clear history", use_container_width=False):
+    st.dataframe(history_df, width="stretch", hide_index=True)
+    if st.button("Clear history", width="content"):
         st.session_state.history = []
         st.rerun()
 else:
