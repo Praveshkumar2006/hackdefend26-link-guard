@@ -1,7 +1,12 @@
 
+.venv/
 venv/
 __pycache__/
 *.pyc
+tempCodeRunnerFile.py
+.env
 SMSSpamCollection
 SMSSpamCollection.zip
 data_new/
+venv
+tempCodeRunnerFile.py
