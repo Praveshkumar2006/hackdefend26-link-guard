@@ -10,7 +10,6 @@ import streamlit as st
 
 from active_defense import SAFE_REPLIES, analyze_tactics, decode_upi_qr_image
 from ai_defense import (
-    MODEL_NAME,
     analyze_message_with_gemini,
     build_genai_client,
     build_local_analysis,
@@ -730,7 +729,7 @@ with scanner_tab:
                         build_genai_client(gemini_key),
                         cleaned,
                     )
-                    analysis_source = f"Gemini ({MODEL_NAME}) + local rules"
+                    analysis_source = f"Gemini ({analysis['model_name']}) + local rules"
                 except Exception as error:
                     gemini_error = str(error)[:240]
 
