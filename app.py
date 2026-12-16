@@ -94,14 +94,64 @@ if st.button("🛡️ Analyze Message"):
 
     if message.strip():
 
+        # AI prediction
         prediction = model.predict([message])[0]
 
+        # Detect suspicious words and phrases
+        warning_signs = [
+            "urgent",
+            "verify your account",
+            "click here",
+            "claim your prize",
+            "won a lottery",
+            "bank details",
+            "password",
+            "otp",
+            "free gift",
+            "limited time",
+            "send money",
+            "account blocked"
+        ]
+
+        detected_signs = [
+            word for word in warning_signs
+            if word in message.lower()
+        ]
+
+        # Calculate indicative risk score
+        if str(prediction).lower() == "spam":
+            risk_score = 70
+        else:
+            risk_score = 10
+
+        risk_score += min(len(detected_signs) * 5, 30)
+        risk_score = min(risk_score, 100)
+
+        # Security results
         st.divider()
         st.subheader("📊 Security Analysis")
 
+        # Risk score display
+        st.subheader("📈 Message Risk Score")
+
+        st.metric(
+            "Indicative Risk Score",
+            f"{risk_score}/100"
+        )
+
+        st.progress(risk_score / 100)
+
+        if risk_score >= 70:
+            st.error("🚨 HIGH RISK")
+        elif risk_score >= 40:
+            st.warning("⚠️ MEDIUM RISK")
+        else:
+            st.success("✅ LOW RISK")
+
+        # AI prediction and explanation
         if str(prediction).lower() == "spam":
 
-            st.error("🚨 HIGH RISK: Potential Spam Message")
+            st.error("🚨 AI Classification: Potential Spam")
 
             st.write(
                 "This message has been classified as spam. "
@@ -109,9 +159,20 @@ if st.button("🛡️ Analyze Message"):
                 "personal and banking information."
             )
 
+            st.subheader("🔎 Why was this message flagged?")
+
+            if detected_signs:
+                for sign in detected_signs:
+                    st.warning(f"Suspicious indicator: {sign}")
+            else:
+                st.write(
+                    "The AI detected a spam-like pattern, "
+                    "but no specific warning keyword was found."
+                )
+
         else:
 
-            st.success("✅ Message Classified as Normal")
+            st.success("✅ AI Classification: Normal")
 
             st.write(
                 "The AI classified this message as normal. "
@@ -119,9 +180,16 @@ if st.button("🛡️ Analyze Message"):
                 "independently."
             )
 
+            if detected_signs:
+                st.subheader("⚠️ Additional caution")
+
+                for sign in detected_signs:
+                    st.warning(f"Warning indicator: {sign}")
+
         st.caption(
-            "AI predictions are not guarantees. "
-            "Always verify suspicious messages independently."
+            "Risk score is an indicative demonstration score, "
+            "not a calibrated probability of fraud. "
+            "AI predictions are not guarantees."
         )
 
     else:
