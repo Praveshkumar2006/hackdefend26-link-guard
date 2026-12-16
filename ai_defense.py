@@ -1,10 +1,16 @@
 import json
 import re
+import time
 
 from active_defense import SAFE_REPLIES, analyze_tactics
 
 
-MODEL_NAME = "gemini-4-hydrogen"
+MESSAGE_MODEL_FALLBACKS = (
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+)
+MODEL_NAME = MESSAGE_MODEL_FALLBACKS[0]
 
 MESSAGE_SCHEMA = {
     "type": "OBJECT",
@@ -43,7 +49,7 @@ def build_genai_client(api_key):
     return genai.Client(api_key=api_key)
 
 
-def _generate_text(client, prompt, *, response_schema=None):
+def _generate_text(client, prompt, *, response_schema=None, model=MODEL_NAME):
     from google.genai import types
 
     config = types.GenerateContentConfig()
@@ -52,13 +58,27 @@ def _generate_text(client, prompt, *, response_schema=None):
         config.response_schema = response_schema
 
     response = client.models.generate_content(
-        model=MODEL_NAME,
+        model=model,
         contents=prompt,
         config=config,
     )
     if not response.text:
         raise ValueError("Gemini returned an empty response.")
     return response.text
+
+
+def _is_retryable_model_error(error):
+    status_code = getattr(error, "status_code", None)
+    code = getattr(error, "code", None)
+    if str(status_code) in {"429", "503"} or str(code) in {"429", "503"}:
+        return True
+
+    message = str(error).upper()
+    return (
+        "UNAVAILABLE" in message
+        or "RESOURCE_EXHAUSTED" in message
+        or re.search(r"\b(?:429|503)\b", message) is not None
+    )
 
 
 def analyze_message_with_gemini(client, message):
@@ -78,29 +98,51 @@ Message:
 {message[:12000]}
 </message>
 """
-    raw = _generate_text(client, prompt, response_schema=MESSAGE_SCHEMA)
-    result = json.loads(raw)
-    risk_score = max(0, min(100, int(result["risk_score"])))
-    triggers = [
-        trigger
-        for trigger in result["psychological_triggers"]
-        if trigger in ALLOWED_TRIGGERS
-    ]
-    replies = [
-        re.sub(r"\s+", " ", str(reply)).strip()[:240]
-        for reply in result["decoy_replies"]
-        if str(reply).strip()
-    ][:3]
-    while len(replies) < 3:
-        replies.append(SAFE_REPLIES[len(replies)])
+    failures = []
+    last_error = None
+    for model_name in MESSAGE_MODEL_FALLBACKS:
+        for attempt in range(2):
+            try:
+                raw = _generate_text(
+                    client,
+                    prompt,
+                    response_schema=MESSAGE_SCHEMA,
+                    model=model_name,
+                )
+                result = json.loads(raw)
+                risk_score = max(0, min(100, int(result["risk_score"])))
+                triggers = [
+                    trigger
+                    for trigger in result["psychological_triggers"]
+                    if trigger in ALLOWED_TRIGGERS
+                ]
+                replies = [
+                    re.sub(r"\s+", " ", str(reply)).strip()[:240]
+                    for reply in result["decoy_replies"]
+                    if str(reply).strip()
+                ][:3]
+                while len(replies) < 3:
+                    replies.append(SAFE_REPLIES[len(replies)])
 
-    return {
-        "risk_score": risk_score,
-        "scam_category": str(result["scam_category"]).strip()[:100] or "Unclear",
-        "psychological_triggers": triggers,
-        "plain_explanation": str(result["plain_explanation"]).strip()[:1200],
-        "decoy_replies": replies,
-    }
+                return {
+                    "risk_score": risk_score,
+                    "scam_category": str(result["scam_category"]).strip()[:100] or "Unclear",
+                    "psychological_triggers": triggers,
+                    "plain_explanation": str(result["plain_explanation"]).strip()[:1200],
+                    "decoy_replies": replies,
+                    "model_name": model_name,
+                }
+            except Exception as error:
+                last_error = error
+                failures.append(f"{model_name}: {str(error)[:160]}")
+                if attempt == 0 and _is_retryable_model_error(error):
+                    time.sleep(1)
+                    continue
+                break
+
+    raise RuntimeError(
+        "All Gemini message-analysis models failed: " + "; ".join(failures)
+    ) from last_error
 
 
 def transcribe_and_analyze_audio(client, audio_bytes, mime_type):
@@ -181,6 +223,22 @@ def build_local_analysis(message):
     score += 22 * ("Urgency" in triggers)
     score += 20 * ("False Authority" in triggers)
     score += 22 * ("Financial Lure" in triggers)
+    refund_request = re.search(
+        r"\b(?:wapas\s+(?:bhej\w*|kar\w*|de\w*)|"
+        r"paise\s+(?:wapas\s+)?bhej\w*|"
+        r"return\s+(?:the\s+)?(?:money|amount)|send\s+(?:it\s+)?back|refund)\b",
+        lowered,
+    )
+    refund_context = re.search(
+        r"\b(?:galti\s+se|by\s+mistake|mistakenly|hospital|"
+        r"paise?|rup(?:ay|ees)?|money|amount|payment|upi|transfer)\b",
+        lowered,
+    )
+    wrong_number_refund = bool(refund_request and refund_context)
+    if wrong_number_refund:
+        if "Financial Lure" not in triggers:
+            triggers.append("Financial Lure")
+        score += 60
     if re.search(r"\b(?:otp|pin|kyc|password|upi pin|card details)\b", lowered):
         score += 22
     if re.search(r"\b(?:http://|https://|www\.)", lowered):
@@ -189,10 +247,17 @@ def build_local_analysis(message):
 
     if score >= 70:
         category = "Likely scam indicators"
-        explanation = (
-            "This message combines scam-like pressure or sensitive-information "
-            "requests. Verify through an official channel before acting."
-        )
+        if wrong_number_refund:
+            explanation = (
+                "This message uses a wrong-number or refund story to ask for money "
+                "back. Verify the transaction independently; do not send money "
+                "based only on the message."
+            )
+        else:
+            explanation = (
+                "This message combines scam-like pressure or sensitive-information "
+                "requests. Verify through an official channel before acting."
+            )
     elif score >= 40:
         category = "Needs independent verification"
         explanation = (

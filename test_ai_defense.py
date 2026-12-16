@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from ai_defense import (
+    MESSAGE_MODEL_FALLBACKS,
     analyze_message_with_gemini,
     build_local_analysis,
     build_local_complaint_summary,
@@ -24,6 +25,15 @@ class LocalFallbackTests(unittest.TestCase):
         self.assertIn("Financial Lure", result["psychological_triggers"])
         self.assertEqual(len(result["decoy_replies"]), 3)
 
+    def test_local_analysis_flags_hinglish_wrong_number_refund(self):
+        result = build_local_analysis(
+            "Galti se UPI paise bhej diye, hospital mein hoon, please wapas bhej do."
+        )
+
+        self.assertGreaterEqual(result["risk_score"], 70)
+        self.assertIn("Financial Lure", result["psychological_triggers"])
+        self.assertIn("wrong-number or refund story", result["plain_explanation"])
+
     def test_local_complaint_summary_marks_missing_fields(self):
         summary = build_local_complaint_summary(
             {"scenario": "Money already debited", "description": "Unexpected UPI transfer"}
@@ -44,6 +54,69 @@ class LocalFallbackTests(unittest.TestCase):
 
 
 class GeminiWrapperTests(unittest.TestCase):
+    @patch("ai_defense.time.sleep")
+    @patch("ai_defense._generate_text")
+    def test_message_analysis_retries_transient_error_then_uses_model(
+        self, generate, sleep
+    ):
+        generate.side_effect = [
+            RuntimeError("503 UNAVAILABLE"),
+            json.dumps(
+                {
+                    "risk_score": 50,
+                    "scam_category": "Needs review",
+                    "psychological_triggers": [],
+                    "plain_explanation": "Verify independently.",
+                    "decoy_replies": [],
+                }
+            ),
+        ]
+
+        result = analyze_message_with_gemini(object(), "Please verify this message.")
+
+        self.assertEqual(result["model_name"], MESSAGE_MODEL_FALLBACKS[0])
+        self.assertEqual(
+            [call.kwargs["model"] for call in generate.call_args_list],
+            [MESSAGE_MODEL_FALLBACKS[0], MESSAGE_MODEL_FALLBACKS[0]],
+        )
+        sleep.assert_called_once_with(1)
+
+    @patch("ai_defense.time.sleep")
+    @patch("ai_defense._generate_text")
+    def test_message_analysis_retries_rate_limit_once(self, generate, sleep):
+        generate.side_effect = [
+            RuntimeError("429 RESOURCE_EXHAUSTED"),
+            json.dumps(
+                {
+                    "risk_score": 50,
+                    "scam_category": "Needs review",
+                    "psychological_triggers": [],
+                    "plain_explanation": "Verify independently.",
+                    "decoy_replies": [],
+                }
+            ),
+        ]
+
+        result = analyze_message_with_gemini(object(), "Please verify this message.")
+
+        self.assertEqual(result["model_name"], MESSAGE_MODEL_FALLBACKS[0])
+        self.assertEqual(generate.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    @patch("ai_defense._generate_text", side_effect=RuntimeError("invalid request"))
+    def test_message_analysis_tries_all_models_before_raising(self, generate):
+        self.assertEqual(
+            MESSAGE_MODEL_FALLBACKS,
+            ("gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-3.8-flash"),
+        )
+        with self.assertRaisesRegex(RuntimeError, "All Gemini message-analysis models failed"):
+            analyze_message_with_gemini(object(), "Please verify this message.")
+
+        self.assertEqual(
+            [call.kwargs["model"] for call in generate.call_args_list],
+            list(MESSAGE_MODEL_FALLBACKS),
+        )
+
     @patch("ai_defense._generate_text")
     def test_message_response_is_bounded_and_trigger_allowlisted(self, generate):
         generate.return_value = json.dumps(
