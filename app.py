@@ -754,7 +754,6 @@ if analyze:
             link_results = []
             api_key = get_virustotal_api_key()
             if links and api_key:
-            
                 with st.spinner("Checking links with VirusTotal..."):
                     for link in links[:MAX_LINKS_PER_MESSAGE]:
                         try:
@@ -794,6 +793,7 @@ if analyze:
             risk_score = max(
                 int(analysis["risk_score"]),
                 int(local_result["risk_score"]),
+                int(cpp_res["cpp_score"]),
                 model_score,
             )
             if any(result["status"] == "malicious" for result in link_results):
