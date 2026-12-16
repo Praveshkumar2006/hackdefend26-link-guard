@@ -1,39 +1,51 @@
-# hackdefend26-link-guard
-Malicious link checker for HackDefend'26
-This can save millions of people getting scammed everyday 
-Everyday we woke up with new story in hand,  that someone got scammed today, lets take a new step ahead and set and change many of lives with this AI tech innovation 
+# ScamSathi AI
 
-                                                 -----------------Key Feature------------------- 
-1. SMS Scam Detection: Identifies spam and fraudulent messages using AI.
-2. Malicious Link Detection: Checks suspicious URLs for potential threats.
-3. AI/ML Analysis: Uses machine learning to classify suspicious content.
-4. Instant Alerts: Displays warnings about potentially dangerous content.
-5. Threat Explanation: Helps users understand why something is suspicious.
-6. User-Friendly Website: Provides a simple and easy-to-use interface.
+ScamSathi is a dark-themed Streamlit cyber-safety app. It offers warning signals and recovery guidance, not a guarantee that a message, link, recording, or QR code is safe.
 
-## Run locally
+## Features
 
-Install Python 3.10 or later, then open a terminal in the project folder:
+- **🔍 Message & AI Scanner:** Scores pasted messages in English, Hinglish, Hindi, or Punjabi with Gemini when configured, plus local scam-pattern and SMS-model checks. Displays categories, psychological triggers, explanations, decoy replies for flagged messages, and VirusTotal link reputation.
+- **📱 UPI QR Safe-Sandbox:** Decodes uploaded QR screenshots locally and shows the encoded payee VPA, name, and amount. It does not open the payload or initiate a payment.
+- **🎙️ Voice Note Detector:** Sends a user-selected audio recording to Gemini for transcription and scam-signal analysis.
+- **🚨 I Already Clicked (Emergency):** Provides scenario-specific containment checklists and a complaint-summary draft for cybercrime.gov.in.
+- A live **India Standard Time (IST)** clock and scan-history timestamps.
+
+## Run locally on Windows
+
+Install Python 3.12 from [python.org](https://www.python.org/downloads/) and select **Add Python to PATH** during setup. In VS Code, open the repository folder, choose **Terminal → New Terminal**, and run:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-To enable link reputation checks, create a VirusTotal account and obtain an API key from its account settings. Set the key in PowerShell for the current terminal session:
-
-```powershell
-$env:VT_API_KEY = "your-virus-total-api-key"
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-If you do not set `VT_API_KEY`, SMS text analysis still works, but external link reputation checks are disabled. For deployment, configure `VT_API_KEY` as a secret environment variable instead of committing it to the repository.
+Open the local address printed by Streamlit, usually <http://localhost:8501>. Leave the terminal open while using the app and press **Ctrl+C** there to stop it. On Linux/macOS, activate `.venv` and run `python -m streamlit run app.py`.
 
-Only extracted links are sent to VirusTotal when the user clicks **Analyze**; message text is not sent. Avoid checking private, one-time, or confidential links because VirusTotal may retain or share submitted URLs. The app checks at most five links per message. A malicious/suspicious verdict is a warning; a clean or unknown result is not proof that a link is safe.
+## Configure API keys
 
-## Active-defense tools
+Gemini features use the `gemini-4-hydrogen` model and require a Google AI API key. VirusTotal link reputation requires a VirusTotal API key. Create `.streamlit/secrets.toml` locally:
 
-The app also includes a scam-tactic highlighter, official Indian reporting links, safe reply templates, and a local UPI QR decoder. The QR checker only decodes the uploaded image: it does not open links, launch a payment app, or make payments. Treat payee names and amounts as unverified, and remember that a UPI PIN authorizes a payment, not a payment receipt.
+```toml
+GEMINI_API_KEY = "your-google-ai-api-key"
+VIRUSTOTAL_API_KEY = "your-virustotal-api-key"
+```
 
-The tactic highlighter marks urgency, authority name-drops, reward bait, and threats as warning signs—not proof that a message is fraudulent. Verify claims independently using official portals and contacts.
-                                          
+Restart Streamlit after saving. `.streamlit/secrets.toml` is ignored by Git; **never commit API keys**. For hosted deployments, add these values in the host's secret settings instead.
+
+If `GEMINI_API_KEY` is missing or Gemini analysis fails, message checks fall back to local rules and the existing SMS model. Voice transcription and Gemini complaint drafting need Gemini access; the emergency wizard still provides a local complaint template. If `VIRUSTOTAL_API_KEY` is missing, message scanning still works but link reputation is unavailable. The app also accepts the older `VT_API_KEY` name for VirusTotal.
+
+## Privacy and safety
+
+- When Gemini message analysis is enabled, the pasted message is sent to Google. For voice analysis, the selected audio is sent to Google only after **Analyze voice note** is clicked.
+- Extracted URLs are sent to VirusTotal only when analyzing a message. Providers may retain submitted content; do not submit private messages, confidential URLs, or private recordings without permission.
+- A VirusTotal “no detections” result and a low AI score do not prove safety. Review results and verify requests independently.
+- QR images are decoded locally. UPI payee details and requested amounts are unverified; a UPI PIN authorizes a payment, not a receipt.
+- The emergency wizard is general guidance, not a guarantee of recovery or legal advice. For suspected Indian financial cyber fraud, contact **1930** and your bank immediately. Submit reports through the official [National Cyber Crime Reporting Portal](https://cybercrime.gov.in/). Never share an OTP, UPI PIN, CVV, password, or full card/account number.
+- Complaint details are sent to Gemini only if the optional consent checkbox is selected and **Generate complaint summary** is clicked. Otherwise the app makes a local template.
+
+## Run tests
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest -v test_ai_defense test_active_defense test_link_checker
+```
