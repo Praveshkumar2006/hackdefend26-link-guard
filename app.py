@@ -738,26 +738,23 @@ with scanner_tab:
 
         return indicators
 
-
-    if analyze:
-
-        if analyze:
-    # (Keep your existing line that reads the text box, e.g., message = ...)
-    cpp_res = run_cpp_prefilter(message)
-    if cpp_res["cpp_score"] > 0 or cpp_res["entropy"] > 0:
-        c1, c2, c3 = st.columns(3)
-        c1.metric("⚡ C++ Pre-Filter Score", f"{cpp_res['cpp_score']}/100")
-        c2.metric("URL Shannon Entropy", f"{cpp_res['entropy']:.2f}")
-        c3.metric("Target Brand", cpp_res["brand"].upper())
-        
+if analyze:
         cleaned = message.strip()
         if not cleaned:
             st.warning("Paste an SMS message before analyzing.")
         else:
+            cpp_res = run_cpp_prefilter(cleaned)
+            if cpp_res["cpp_score"] > 0 or cpp_res["entropy"] > 0:
+                c1, c2, c3 = st.columns(3)
+                c1.metric("⚡ C++ Pre-Filter Score", f"{cpp_res['cpp_score']}/100")
+                c2.metric("URL Shannon Entropy", f"{cpp_res['entropy']:.2f}")
+                c3.metric("Target Brand", cpp_res["brand"].upper())
+
             links = extract_links(cleaned)
             link_results = []
             api_key = get_virustotal_api_key()
             if links and api_key:
+            
                 with st.spinner("Checking links with VirusTotal..."):
                     for link in links[:MAX_LINKS_PER_MESSAGE]:
                         try:
