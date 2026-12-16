@@ -1,9 +1,7 @@
 
 import streamlit as st
 import joblib
-
-# Load the improved AI model
-model = joblib.load("model/spam_model_v2.joblib")
+import pandas as pd
 
 # Page configuration
 st.set_page_config(
@@ -11,6 +9,13 @@ st.set_page_config(
     page_icon="🛡️",
     layout="centered"
 )
+
+# Load AI model
+model = joblib.load("model/spam_model_v2.joblib")
+
+# Initialize message history
+if "history" not in st.session_state:
+    st.session_state.history = []
 
 # Custom design
 st.markdown("""
@@ -81,7 +86,7 @@ and identify potentially dangerous messages.</p>
 
 st.write("")
 
-# Scanner section
+# SMS Scanner
 st.subheader("🔍 SMS Security Scanner")
 
 message = st.text_area(
@@ -97,7 +102,7 @@ if st.button("🛡️ Analyze Message"):
         # AI prediction
         prediction = model.predict([message])[0]
 
-        # Detect suspicious words and phrases
+        # Detect suspicious phrases
         warning_signs = [
             "urgent",
             "verify your account",
@@ -127,11 +132,17 @@ if st.button("🛡️ Analyze Message"):
         risk_score += min(len(detected_signs) * 5, 30)
         risk_score = min(risk_score, 100)
 
-        # Security results
+        # Save analysis in session history
+        st.session_state.history.append({
+            "Message": message,
+            "Prediction": str(prediction),
+            "Risk Score": f"{risk_score}/100"
+        })
+
+        # Security Analysis
         st.divider()
         st.subheader("📊 Security Analysis")
 
-        # Risk score display
         st.subheader("📈 Message Risk Score")
 
         st.metric(
@@ -148,7 +159,7 @@ if st.button("🛡️ Analyze Message"):
         else:
             st.success("✅ LOW RISK")
 
-        # AI prediction and explanation
+        # AI classification
         if str(prediction).lower() == "spam":
 
             st.error("🚨 AI Classification: Potential Spam")
@@ -160,13 +171,7 @@ if st.button("🛡️ Analyze Message"):
             )
 
             st.subheader("🔎 Why was this message flagged?")
-            st.subheader("🛡️ Safety Recommendations")
 
-            st.info(
-    "Do not click suspicious links or share your OTP, "
-    "password, or banking details. Verify unexpected "
-    "requests through the official website or phone number."
-)
             if detected_signs:
                 for sign in detected_signs:
                     st.warning(f"Suspicious indicator: {sign}")
@@ -175,6 +180,15 @@ if st.button("🛡️ Analyze Message"):
                     "The AI detected a spam-like pattern, "
                     "but no specific warning keyword was found."
                 )
+
+            # Safety Recommendations
+            st.subheader("🛡️ Safety Recommendations")
+
+            st.info(
+                "Do not click suspicious links or share your OTP, "
+                "password, or banking details. Verify unexpected "
+                "requests through the official website or phone number."
+            )
 
         else:
 
@@ -200,6 +214,27 @@ if st.button("🛡️ Analyze Message"):
 
     else:
         st.warning("Please enter a message first.")
+
+# Message History
+st.divider()
+st.subheader("📜 Message History")
+
+if st.session_state.history:
+
+    history_df = pd.DataFrame(st.session_state.history)
+
+    st.dataframe(
+        history_df,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    if st.button("🗑️ Clear History"):
+        st.session_state.history = []
+        st.rerun()
+
+else:
+    st.info("No messages analyzed yet.")
 
 # Footer
 st.divider()
