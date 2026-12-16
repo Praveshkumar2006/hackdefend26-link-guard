@@ -10,4 +10,24 @@ Everyday we woke up with new story in hand,  that someone got scammed today, let
 4. Instant Alerts: Displays warnings about potentially dangerous content.
 5. Threat Explanation: Helps users understand why something is suspicious.
 6. User-Friendly Website: Provides a simple and easy-to-use interface.
+
+## Run locally
+
+Install Python 3.10 or later, then open a terminal in the project folder:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+To enable link reputation checks, create a VirusTotal account and obtain an API key from its account settings. Set the key in PowerShell for the current terminal session:
+
+```powershell
+$env:VT_API_KEY = "your-virus-total-api-key"
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
+
+If you do not set `VT_API_KEY`, SMS text analysis still works, but external link reputation checks are disabled. For deployment, configure `VT_API_KEY` as a secret environment variable instead of committing it to the repository.
+
+Only extracted links are sent to VirusTotal when the user clicks **Analyze**; message text is not sent. Avoid checking private, one-time, or confidential links because VirusTotal may retain or share submitted URLs. The app checks at most five links per message. A malicious/suspicious verdict is a warning; a clean or unknown result is not proof that a link is safe.
                                           
