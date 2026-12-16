@@ -30,4 +30,10 @@ $env:VT_API_KEY = "your-virus-total-api-key"
 If you do not set `VT_API_KEY`, SMS text analysis still works, but external link reputation checks are disabled. For deployment, configure `VT_API_KEY` as a secret environment variable instead of committing it to the repository.
 
 Only extracted links are sent to VirusTotal when the user clicks **Analyze**; message text is not sent. Avoid checking private, one-time, or confidential links because VirusTotal may retain or share submitted URLs. The app checks at most five links per message. A malicious/suspicious verdict is a warning; a clean or unknown result is not proof that a link is safe.
+
+## Active-defense tools
+
+The app also includes a scam-tactic highlighter, official Indian reporting links, safe reply templates, and a local UPI QR decoder. The QR checker only decodes the uploaded image: it does not open links, launch a payment app, or make payments. Treat payee names and amounts as unverified, and remember that a UPI PIN authorizes a payment, not a payment receipt.
+
+The tactic highlighter marks urgency, authority name-drops, reward bait, and threats as warning signs—not proof that a message is fraudulent. Verify claims independently using official portals and contacts.
                                           
