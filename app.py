@@ -1,14 +1,28 @@
-import datetime
 import html
 import os
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import joblib
 import pandas as pd
 import streamlit as st
 
-from link_checker import check_link_with_virustotal, extract_links
 from active_defense import SAFE_REPLIES, analyze_tactics, decode_upi_qr_image
+from ai_defense import (
+    MODEL_NAME,
+    analyze_message_with_gemini,
+    build_genai_client,
+    build_local_analysis,
+    build_local_complaint_summary,
+    generate_complaint_summary_with_gemini,
+    transcribe_and_analyze_audio,
+    triage_steps,
+)
+from link_checker import check_link_with_virustotal, extract_links
+
+IST = ZoneInfo("Asia/Kolkata")
+MAX_AUDIO_BYTES = 15 * 1024 * 1024
 
 st.set_page_config(
     page_title="ScamSathi AI",
@@ -35,37 +49,149 @@ if "generated_safe_replies" not in st.session_state:
     st.session_state.generated_safe_replies = False
 if "tactic_findings" not in st.session_state:
     st.session_state.tactic_findings = []
+if "analysis_result" not in st.session_state:
+    st.session_state.analysis_result = None
+if "audio_result" not in st.session_state:
+    st.session_state.audio_result = None
+if "complaint_summary" not in st.session_state:
+    st.session_state.complaint_summary = ""
 
 
 def clear_draft_message():
     st.session_state.draft_message = ""
     st.session_state.latest_risk_flagged = False
     st.session_state.generated_safe_replies = False
+    st.session_state.analysis_result = None
+
+
+def get_secret(name, environment_name=None):
+    value = os.environ.get(environment_name or name, "").strip()
+    if value:
+        return value
+
+    try:
+        return str(st.secrets.get(name, "")).strip() or None
+    except (FileNotFoundError, KeyError, st.errors.StreamlitSecretNotFoundError):
+        return None
+
+
+def get_virustotal_api_key():
+    return (
+        get_secret("VIRUSTOTAL_API_KEY")
+        or get_secret("VT_API_KEY")
+    )
+
+
+def format_ist(value=None):
+    value = value or datetime.now(IST)
+    return value.astimezone(IST).strftime("%I:%M:%S %p IST")
+
+
+@st.fragment(run_every="1s")
+def render_ist_status():
+    st.markdown(
+        f'<div class="status-pill"><span class="status-dot"></span> '
+        f'LIVE · {format_ist()}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_tactic_panel():
+    st.subheader("Spot pressure tactics")
+    st.write(
+        "Paste a suspicious message to highlight pressure tactics. Organization names "
+        "can be impersonated; a name in a text is not proof of who sent it."
+    )
+    tactic_message = st.text_area(
+        "Message to check for tactics",
+        key="tactic_message",
+        placeholder="Paste the message you received...",
+        height=150,
+    )
+    if st.button("Highlight tactics", key="highlight_tactics", type="primary"):
+        st.session_state.tactic_findings = analyze_tactics(tactic_message.strip())
+        st.session_state.latest_risk_flagged = bool(st.session_state.tactic_findings)
+        st.session_state.generated_safe_replies = False
+
+    if st.session_state.tactic_findings:
+        badge_colors = {
+            "Urgency": "#FFC857",
+            "False authority": "#BB91FF",
+            "Greed / reward": "#61D8B0",
+            "Fear / threat": "#FF898F",
+        }
+        st.markdown("#### Manipulation signals found")
+        for finding in st.session_state.tactic_findings:
+            color = badge_colors.get(finding["tactic"], "#B9C9CF")
+            label = html.escape(finding["tactic"])
+            matches = ", ".join(html.escape(match) for match in finding["matches"])
+            explanation = html.escape(finding["explanation"])
+            st.markdown(
+                f"""
+                <div style="border:1px solid #26324B;border-radius:12px;padding:14px;margin:10px 0;background:rgba(19,27,46,.86);backdrop-filter:blur(14px)">
+                  <span style="display:inline-block;background:{color};color:#0B0F19;border-radius:999px;padding:5px 10px;font-weight:700;font-size:12px">{label}</span>
+                  <div style="margin-top:9px;color:#E2E8F0"><b>Matched:</b> {matches}</div>
+                  <div style="margin-top:5px;color:#94A3B8">{explanation}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+    elif st.session_state.get("tactic_message"):
+        st.success("No listed pressure tactics were detected. That does not prove the message is safe.")
+
+    st.markdown("#### Official help in India")
+    st.markdown(
+        "- **Financial cyber fraud:** Call **1930** promptly or report at the "
+        "[National Cyber Crime Reporting Portal](https://cybercrime.gov.in/).\n"
+        "- **Unsolicited commercial SMS/calls:** Report through **1909** or the "
+        "[TRAI website](https://www.trai.gov.in/).\n"
+        "- **Banking complaint:** Contact your bank using the number on your card or "
+        "official app. For complaints about a regulated entity, use the "
+        "[RBI Complaint Management System](https://cms.rbi.org.in/)."
+    )
+    st.caption(
+        "Do not call phone numbers supplied in a suspicious message. Use official "
+        "websites or apps you find independently."
+    )
+
+    if st.session_state.latest_risk_flagged:
+        st.markdown("#### If you choose to reply")
+        st.info("The safest option is usually not to respond. Never share personal details, OTPs, or payment information.")
+        if st.button("Generate Safe Time-Waster Reply", key="generate_safe_replies"):
+            st.session_state.generated_safe_replies = True
+        if st.session_state.generated_safe_replies:
+            replies = (
+                st.session_state.analysis_result.get("replies", [])
+                if st.session_state.analysis_result
+                else SAFE_REPLIES
+            )
+            for index, reply in enumerate(replies, start=1):
+                st.markdown(f"{index}. {html.escape(reply)}")
 
 
 st.markdown(
     """
     <style>
     :root {
-        --ink: #e8f0f3;
-        --muted: #9bacb7;
-        --navy: #e8f0f3;
-        --teal: #62d2c2;
-        --cream: #0c151b;
-        --line: #293a44;
-        --white: #13212a;
+        --ink: #E2E8F0;
+        --muted: #94A3B8;
+        --navy: #E2E8F0;
+        --teal: #00F5D4;
+        --cream: #0B0F19;
+        --line: #26324B;
+        --white: #131B2E;
     }
 
     .stApp {
         background:
-            radial-gradient(circle at 92% 4%, rgba(35, 155, 143, 0.15), transparent 22rem),
-            linear-gradient(180deg, #0b141a 0%, #101c23 100%);
+            radial-gradient(circle at 92% 4%, rgba(0, 245, 212, 0.12), transparent 22rem),
+            linear-gradient(180deg, #0B0F19 0%, #101729 100%);
         color: var(--ink);
         font-family: "DM Sans", sans-serif;
     }
 
     [data-testid="stHeader"] {
-        background: rgba(11, 20, 26, 0.92);
+        background: rgba(11, 15, 25, 0.92);
     }
 
     [data-testid="stToolbar"], #MainMenu, footer {
@@ -112,8 +238,8 @@ st.markdown(
         display: grid;
         place-items: center;
         border-radius: 13px;
-        background: #62d2c2;
-        color: #0d1a20;
+        background: #00F5D4;
+        color: #0B0F19;
         box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
     }
 
@@ -121,11 +247,12 @@ st.markdown(
         display: inline-flex;
         align-items: center;
         gap: 8px;
-        border: 1px solid #30464f;
-        background: rgba(19, 33, 42, 0.88);
+        border: 1px solid rgba(0, 245, 212, 0.32);
+        background: rgba(19, 27, 46, 0.74);
+        backdrop-filter: blur(12px);
         border-radius: 999px;
         padding: 8px 13px;
-        color: #a7c0c2;
+        color: #C8D7E4;
         font-size: 13px;
         font-weight: 600;
     }
@@ -134,8 +261,8 @@ st.markdown(
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background: #35a77a;
-        box-shadow: 0 0 0 4px rgba(53, 167, 122, 0.11);
+        background: #00F5D4;
+        box-shadow: 0 0 0 4px rgba(0, 245, 212, 0.14);
     }
 
     .hero {
@@ -173,13 +300,14 @@ st.markdown(
     }
 
     .trust-card {
-        background: rgba(19, 33, 42, 0.88);
+        background: rgba(19, 27, 46, 0.74);
         border: 1px solid var(--line);
         border-radius: 20px;
         padding: 22px;
         display: grid;
         grid-template-columns: repeat(3, 1fr);
-        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+        backdrop-filter: blur(14px);
     }
 
     .trust-item {
@@ -209,10 +337,11 @@ st.markdown(
     }
 
     .scanner-card, .history-card {
-        border: 1px solid var(--line);
-        background: rgba(19, 33, 42, 0.96);
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        background: rgba(19, 27, 46, 0.72);
         border-radius: 22px;
-        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.22);
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
+        backdrop-filter: blur(16px);
     }
 
     .scanner-card {
@@ -251,16 +380,16 @@ st.markdown(
         display: grid;
         place-items: center;
         border-radius: 50%;
-        background: #1b3439;
+        background: #17273D;
         color: var(--teal);
         font-size: 12px;
         font-weight: 800;
     }
 
     div[data-testid="stTextArea"] textarea {
-        border: 1.5px solid #344a54;
+        border: 1.5px solid #34435E;
         border-radius: 14px;
-        background: #0d181e;
+        background: #0B0F19;
         color: var(--ink);
         min-height: 178px;
         font-size: 15px;
@@ -269,8 +398,8 @@ st.markdown(
     }
 
     div[data-testid="stTextArea"] textarea:focus {
-        border-color: #62d2c2;
-        box-shadow: 0 0 0 3px rgba(98, 210, 194, 0.14);
+        border-color: #00F5D4;
+        box-shadow: 0 0 0 3px rgba(0, 245, 212, 0.14);
     }
 
     div[data-testid="stTextArea"] label {
@@ -281,29 +410,29 @@ st.markdown(
     div[data-testid="stButton"] button {
         min-height: 46px;
         border-radius: 12px;
-        border: 1px solid #344a54;
-        background: #1a2a33;
+        border: 1px solid #34435E;
+        background: #172238;
         color: var(--ink);
         font-weight: 700;
         box-shadow: none;
     }
 
     div[data-testid="stButton"] button:hover {
-        border-color: #62d2c2;
-        background: #203841;
+        border-color: #00F5D4;
+        background: #1A2B43;
         color: var(--ink);
     }
 
     .analyze-button button {
         border: 0;
-        background: #62d2c2;
-        color: #0d1a20;
+        background: #00F5D4;
+        color: #0B0F19;
         box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
     }
 
     .analyze-button button:hover {
-        background: #80e0d1;
-        color: #0d1a20;
+        background: #55FFE9;
+        color: #0B0F19;
         border: 0;
     }
 
@@ -312,22 +441,23 @@ st.markdown(
         border: 1px solid var(--line);
         border-radius: 18px;
         padding: 22px;
-        background: #15252d;
+        background: rgba(19, 27, 46, 0.86);
+        backdrop-filter: blur(16px);
     }
 
     .result-card.high {
-        border-left: 5px solid #c84f54;
-        background: linear-gradient(135deg, #15252d 60%, #2a1c22);
+        border-left: 5px solid #FF5364;
+        background: linear-gradient(135deg, rgba(19, 27, 46, 0.92) 60%, rgba(72, 26, 43, 0.82));
     }
 
     .result-card.medium {
-        border-left: 5px solid #d79532;
-        background: linear-gradient(135deg, #15252d 60%, #2a2519);
+        border-left: 5px solid #FFC857;
+        background: linear-gradient(135deg, rgba(19, 27, 46, 0.92) 60%, rgba(72, 56, 22, 0.78));
     }
 
     .result-card.low {
-        border-left: 5px solid #319576;
-        background: linear-gradient(135deg, #15252d 60%, #172b29);
+        border-left: 5px solid #39D98A;
+        background: linear-gradient(135deg, rgba(19, 27, 46, 0.92) 60%, rgba(19, 63, 54, 0.72));
     }
 
     .result-top {
@@ -361,12 +491,12 @@ st.markdown(
         letter-spacing: 0.02em;
     }
 
-    .risk-badge.high { background: #4a252b; color: #ff9a9f; }
-    .risk-badge.medium { background: #46371e; color: #f2c36f; }
-    .risk-badge.low { background: #1d4037; color: #83d9b3; }
+    .risk-badge.high { background: #512431; color: #FF9AA7; }
+    .risk-badge.medium { background: #4C3A1B; color: #FFD166; }
+    .risk-badge.low { background: #154333; color: #79F2B1; }
 
     .indicator {
-        border-top: 1px solid #2a3c44;
+        border-top: 1px solid rgba(148, 163, 184, 0.18);
         margin-top: 16px;
         padding-top: 14px;
     }
@@ -386,31 +516,31 @@ st.markdown(
 
     .indicator-chip {
         border-radius: 999px;
-        background: #20343b;
-        color: #c1d4d4;
+        background: #1A2B43;
+        color: #C8D7E4;
         font-size: 12px;
         padding: 6px 9px;
     }
 
     [data-testid="stProgress"] div > div > div {
-        background-color: #62d2c2;
+        background-color: #00F5D4;
     }
 
     [data-testid="stDataFrame"] {
-        border: 1px solid #2a3c44;
+        border: 1px solid rgba(148, 163, 184, 0.18);
         border-radius: 12px;
         overflow: hidden;
     }
 
     .disclaimer {
-        color: #91a5aa;
+        color: #94A3B8;
         font-size: 11px;
         line-height: 1.5;
         margin-top: 12px;
     }
 
     .privacy-note {
-        color: #91a5aa;
+        color: #94A3B8;
         font-size: 12px;
         line-height: 1.5;
         margin: 2px 0 14px;
@@ -422,7 +552,7 @@ st.markdown(
         border-top: 1px solid var(--line);
         display: flex;
         justify-content: space-between;
-        color: #91a5aa;
+        color: #94A3B8;
         font-size: 12px;
     }
 
@@ -461,23 +591,24 @@ st.markdown(
 )
 
 
-st.markdown(
-    """
-    <div class="topbar">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="25" height="25" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M12 2.8 20 6v5.1c0 5.2-3.4 8.6-8 10.1-4.6-1.5-8-4.9-8-10.1V6l8-3.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
-            <path d="m8.3 12.1 2.3 2.3 5.2-5.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
+brand_col, clock_col = st.columns([3, 1])
+with brand_col:
+    st.markdown(
+        """
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="25" height="25" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M12 2.8 20 6v5.1c0 5.2-3.4 8.6-8 10.1-4.6-1.5-8-4.9-8-10.1V6l8-3.2Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+              <path d="m8.3 12.1 2.3 2.3 5.2-5.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <span>ScamSathi AI</span>
         </div>
-        <span>ScamSathi AI</span>
-      </div>
-      <div class="status-pill"><span class="status-dot"></span> Text local · link reputation lookup</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+        """,
+        unsafe_allow_html=True,
+    )
+with clock_col:
+    render_ist_status()
 
 st.markdown(
     """
@@ -501,7 +632,14 @@ st.markdown(
 )
 
 
-scanner_tab, tactics_tab, qr_tab = st.tabs(["Message & link scanner", "Scam tactics & help", "UPI QR safety"])
+scanner_tab, qr_tab, voice_tab, emergency_tab = st.tabs(
+    [
+        "🔍 Message & AI Scanner",
+        "📱 UPI QR Safe-Sandbox",
+        "🎙️ Voice Note Detector",
+        "🚨 I Already Clicked (Emergency)",
+    ]
+)
 
 with scanner_tab:
     st.markdown('<div class="scanner-card">', unsafe_allow_html=True)
@@ -526,7 +664,7 @@ with scanner_tab:
         height=178,
     )
     st.markdown(
-        '<div class="privacy-note">Your message is analyzed here. If it contains a link, only the link is sent to VirusTotal when you click Analyze. Don’t submit private or one-time links.</div>',
+        '<div class="privacy-note">When Gemini is configured, clicking Analyze sends this message to Google for analysis. Only extracted links are sent to VirusTotal. Don’t submit private messages or confidential/one-time links.</div>',
         unsafe_allow_html=True,
     )
 
@@ -547,17 +685,6 @@ with scanner_tab:
     ]
 
     MAX_LINKS_PER_MESSAGE = 5
-
-
-    def get_virustotal_api_key():
-        api_key = os.environ.get("VT_API_KEY", "").strip()
-        if api_key:
-            return api_key
-
-        try:
-            return str(st.secrets.get("VT_API_KEY", "")).strip() or None
-        except (FileNotFoundError, KeyError):
-            return None
 
 
     def extract_indicators(text, links):
@@ -592,24 +719,36 @@ with scanner_tab:
                                 "detail": str(error),
                             })
 
+            local_result = build_local_analysis(cleaned)
+            gemini_key = get_secret("GEMINI_API_KEY")
+            analysis_source = "Local heuristic fallback"
+            gemini_error = None
+            analysis = local_result
+            if gemini_key:
+                try:
+                    analysis = analyze_message_with_gemini(
+                        build_genai_client(gemini_key),
+                        cleaned,
+                    )
+                    analysis_source = f"Gemini ({MODEL_NAME}) + local rules"
+                except Exception as error:
+                    gemini_error = str(error)[:240]
+
             prediction = str(model.predict([cleaned])[0]).lower()
             indicators = extract_indicators(cleaned, links)
-
-            spam_probability = 0.0
+            model_score = 70 if prediction == "spam" else 10
             if hasattr(model, "predict_proba"):
-                try:
-                    classes = list(model.classes_)
+                classes = list(model.classes_)
+                if "spam" in classes:
                     spam_index = classes.index("spam")
                     spam_probability = float(model.predict_proba([cleaned])[0][spam_index])
-                except (AttributeError, ValueError, IndexError):
-                    spam_probability = 0.0
+                    model_score = max(model_score, round(spam_probability * 100))
 
-            if prediction == "spam" and spam_probability == 0:
-                base_score = 70
-            else:
-                base_score = spam_probability * 100
-
-            risk_score = round(min(base_score + min(len(indicators) * 4, 20), 100))
+            risk_score = max(
+                int(analysis["risk_score"]),
+                int(local_result["risk_score"]),
+                model_score,
+            )
             if any(result["status"] == "malicious" for result in link_results):
                 risk_score = max(risk_score, 95)
             elif any(result["status"] == "suspicious" for result in link_results):
@@ -624,37 +763,48 @@ with scanner_tab:
                 risk_score = max(risk_score, 40)
             st.session_state.latest_risk_flagged = risk_score >= 40
             st.session_state.generated_safe_replies = False
-            link_flagged = any(
-                result["status"] in ("malicious", "suspicious")
-                for result in link_results
-            )
-            text_classification = (
-                "Text pattern: potential spam"
-                if prediction == "spam"
-                else "Text pattern: no strong spam signal"
-            )
-            result_classification = (
-                "Potential scam" if link_flagged else text_classification
-            )
 
             if risk_score >= 70:
                 risk_level = "high"
-                risk_label = "High risk"
-                result_note = "This message shows several scam indicators."
+                risk_label = "Critical risk"
             elif risk_score >= 40:
                 risk_level = "medium"
-                risk_label = "Medium risk"
-                result_note = "Use caution and verify the request independently."
+                risk_label = "Caution"
             else:
                 risk_level = "low"
-                risk_label = "Low risk"
-                result_note = "No strong scam pattern was found, but remain cautious."
+                risk_label = "No strong signals"
 
-            timestamp = datetime.datetime.now().strftime("%H:%M")
+            triggers = list(dict.fromkeys(
+                analysis.get("psychological_triggers", [])
+                + local_result.get("psychological_triggers", [])
+            ))
+            result_classification = (
+                "Potential scam"
+                if prediction == "spam"
+                or any(result["status"] in ("malicious", "suspicious") for result in link_results)
+                else analysis["scam_category"]
+            )
+            timestamp = format_ist()
+            result_note = analysis["plain_explanation"]
+            st.session_state.analysis_result = {
+                "risk_score": risk_score,
+                "risk_level": risk_level,
+                "risk_label": risk_label,
+                "classification": result_classification,
+                "explanation": result_note,
+                "triggers": triggers,
+                "replies": analysis["decoy_replies"],
+                "indicators": indicators,
+                "links": links,
+                "link_results": link_results,
+                "analysis_source": analysis_source,
+                "gemini_error": gemini_error,
+                "timestamp": timestamp,
+            }
             st.session_state.history.insert(
                 0,
                 {
-                    "Time": timestamp,
+                    "Time (IST)": timestamp,
                     "Result": risk_label,
                     "Score": risk_score,
                     "Classification": result_classification,
@@ -662,69 +812,90 @@ with scanner_tab:
             )
             st.session_state.history = st.session_state.history[:20]
 
-            st.markdown(
-                f"""
-                <div class="result-card {risk_level}">
-                  <div class="result-top">
-                    <div>
-                      <p class="risk-title">Indicative risk score</p>
-                      <div class="risk-score">{risk_score}/100</div>
-                    </div>
-                    <span class="risk-badge {risk_level}">{risk_label}</span>
-                  </div>
-                  <div class="indicator">
-                    <div class="indicator-title">
-                      {result_classification} · {result_note}
-                    </div>
-                    {(
-                        '<div class="indicator-list">' +
-                        "".join(f'<span class="indicator-chip">{indicator}</span>' for indicator in indicators[:8]) +
-                        "</div>"
-                        if indicators
-                        else '<div class="indicator-title" style="font-weight:500;color:#718079;">No specific warning indicators detected.</div>'
-                    )}
-                  </div>
+    result = st.session_state.analysis_result
+    if result:
+        risk_score = result["risk_score"]
+        risk_level = result["risk_level"]
+        risk_label = result["risk_label"]
+        result_note = html.escape(result["explanation"])
+        indicators_html = "".join(
+            f'<span class="indicator-chip">{html.escape(item)}</span>'
+            for item in result["indicators"][:8]
+        )
+        triggers_html = "".join(
+            f'<span class="indicator-chip">{html.escape(item)}</span>'
+            for item in result["triggers"]
+        )
+        st.markdown(
+            f"""
+            <div class="result-card {risk_level}">
+              <div class="result-top">
+                <div>
+                  <p class="risk-title">Indicative risk score</p>
+                  <div class="risk-score">{risk_score}/100</div>
                 </div>
-                <div class="disclaimer">
-                  This score is an indicative estimate, not calibrated fraud probability or a definitive verdict.
-                  Never share an OTP, password, PIN, or banking details.
-                </div>
-                """,
-                unsafe_allow_html=True,
+                <span class="risk-badge {risk_level}">{risk_label}</span>
+              </div>
+              <div class="indicator">
+                <div class="indicator-title">{html.escape(result["classification"])}</div>
+                <div>{result_note}</div>
+                <div class="indicator-list">{triggers_html or indicators_html}</div>
+              </div>
+            </div>
+            <div class="disclaimer">
+              Analysis method: {html.escape(result["analysis_source"])}.
+              A risk score is a warning aid, not proof of fraud or safety.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.progress(risk_score / 100)
+        if result["gemini_error"]:
+            st.warning(
+                "Gemini analysis failed; local rules and the SMS model were used instead. "
+                f"Details: {result['gemini_error']}"
             )
-            st.progress(risk_score / 100)
+        elif not get_secret("GEMINI_API_KEY"):
+            st.info(
+                "Gemini is not configured. This result uses local heuristics and the "
+                "existing SMS model; add GEMINI_API_KEY to enable multilingual AI analysis."
+            )
 
-            if links and not api_key:
-                st.warning(
-                    "A link was found, but its reputation was not checked because VirusTotal is not configured. "
-                    "Set the VT_API_KEY environment variable to enable link checks."
+        if result["links"] and not get_virustotal_api_key():
+            st.warning(
+                "Link reputation was not checked because VirusTotal is not configured. "
+                "Set VIRUSTOTAL_API_KEY in Streamlit secrets to enable it."
+            )
+        elif result["link_results"]:
+            st.subheader("Link reputation")
+            for link_result in result["link_results"]:
+                status_labels = {
+                    "malicious": "🚨 Malicious detections",
+                    "suspicious": "⚠️ Suspicious detections",
+                    "no_detections": "No detections reported",
+                    "pending": "Scan pending / unknown",
+                    "not_checked": "Not submitted",
+                    "error": "Check failed",
+                }
+                st.markdown(f"**{status_labels[link_result['status']]}**")
+                st.code(link_result["url"], language=None, wrap_lines=True)
+                if link_result["status"] == "error":
+                    st.error(link_result["detail"])
+                else:
+                    st.caption(link_result["detail"])
+            if len(result["links"]) > MAX_LINKS_PER_MESSAGE:
+                st.caption(
+                    f"Only the first {MAX_LINKS_PER_MESSAGE} of {len(result['links'])} links were checked."
                 )
-            elif link_results:
-                st.subheader("Link reputation")
-                for result in link_results:
-                    status_labels = {
-                        "malicious": "🚨 Malicious detections",
-                        "suspicious": "⚠️ Suspicious detections",
-                        "no_detections": "No detections reported",
-                        "pending": "Scan pending / unknown",
-                        "not_checked": "Not submitted",
-                        "error": "Check failed",
-                    }
-                    st.markdown(f"**{status_labels[result['status']]}**")
-                    st.code(result["url"], language=None, wrap_lines=True)
-                    if result["status"] == "error":
-                        st.error(result["detail"])
-                    else:
-                        st.caption(result["detail"])
-                if len(links) > MAX_LINKS_PER_MESSAGE:
-                    st.caption(
-                        f"Only the first {MAX_LINKS_PER_MESSAGE} of {len(links)} links were checked."
-                    )
 
-            if risk_level in ("high", "medium"):
-                st.info("Do not click suspicious links or reply. Verify the sender through an official app or phone number you already trust.")
-            else:
-                st.success("If the message is unexpected, verify it independently before taking action.")
+        if result["risk_score"] >= 40:
+            st.warning("The safest response is not to engage. If you choose, use a harmless decoy reply:")
+            if st.button("Show 3 harmless decoy replies", key="show_decoy_replies"):
+                st.session_state.generated_safe_replies = True
+            if st.session_state.generated_safe_replies:
+                for index, reply in enumerate(result["replies"], start=1):
+                    st.markdown(f"{index}. {html.escape(reply)}")
+
 
     st.markdown("</div>", unsafe_allow_html=True)
 
@@ -753,83 +924,15 @@ with scanner_tab:
         st.caption("No messages analyzed yet.")
 
     st.markdown("</div>", unsafe_allow_html=True)
-
-
-
-
-with tactics_tab:
-    st.subheader("Spot pressure tactics")
-    st.write(
-        "Paste a suspicious message to highlight pressure tactics. Organization names "
-        "can be impersonated; a name in a text is not proof of who sent it."
-    )
-    tactic_message = st.text_area(
-        "Message to check for tactics",
-        key="tactic_message",
-        placeholder="Paste the message you received...",
-        height=150,
-    )
-    if st.button("Highlight tactics", key="highlight_tactics", type="primary"):
-        st.session_state.tactic_findings = analyze_tactics(tactic_message.strip())
-        st.session_state.latest_risk_flagged = bool(st.session_state.tactic_findings)
-        st.session_state.generated_safe_replies = False
-
-    if st.session_state.tactic_findings:
-        badge_colors = {
-            "Urgency": "#f0b858",
-            "False authority": "#bb91ff",
-            "Greed / reward": "#61d8b0",
-            "Fear / threat": "#ff898f",
-        }
-        st.markdown("#### Manipulation signals found")
-        for finding in st.session_state.tactic_findings:
-            color = badge_colors.get(finding["tactic"], "#b9c9cf")
-            label = html.escape(finding["tactic"])
-            matches = ", ".join(html.escape(match) for match in finding["matches"])
-            explanation = html.escape(finding["explanation"])
-            st.markdown(
-                f"""
-                <div style="border:1px solid #30464f;border-radius:12px;padding:14px;margin:10px 0;background:#13212a">
-                  <span style="display:inline-block;background:{color};color:#102027;border-radius:999px;padding:5px 10px;font-weight:700;font-size:12px">{label}</span>
-                  <div style="margin-top:9px;color:#dce8eb"><b>Matched:</b> {matches}</div>
-                  <div style="margin-top:5px;color:#aabdc4">{explanation}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-    elif st.session_state.get("tactic_message"):
-        st.success("No listed pressure tactics were detected. That does not prove the message is safe.")
-
-    st.markdown("#### Official help in India")
-    st.markdown(
-        "- **Financial cyber fraud:** Call **1930** promptly or report at the "
-        "[National Cyber Crime Reporting Portal](https://cybercrime.gov.in/).\n"
-        "- **Unsolicited commercial SMS/calls:** Report through **1909** or the "
-        "[TRAI website](https://www.trai.gov.in/).\n"
-        "- **Banking complaint:** Contact your bank using the number on your card or "
-        "official app. For complaints about a regulated entity, use the "
-        "[RBI Complaint Management System](https://cms.rbi.org.in/)."
-    )
-    st.caption(
-        "Do not call phone numbers supplied in a suspicious message. Use official "
-        "websites or apps you find independently."
-    )
-
-    if st.session_state.latest_risk_flagged:
-        st.markdown("#### If you choose to reply")
-        st.info("The safest option is usually not to respond. Never share personal details, OTPs, or payment information.")
-        if st.button("Generate Safe Time-Waster Reply", key="generate_safe_replies"):
-            st.session_state.generated_safe_replies = True
-        if st.session_state.generated_safe_replies:
-            for index, reply in enumerate(SAFE_REPLIES, start=1):
-                st.markdown(f"{index}. {reply}")
+    render_tactic_panel()
 
 
 with qr_tab:
     st.subheader("UPI QR safe sandbox")
-    st.warning(
-        "A UPI payment QR normally requests money from you. Scanning it does not "
-        "receive money; never enter your UPI PIN to receive funds."
+    st.error(
+        "**UPI safety:** A payment QR is a request to pay, not receive money. "
+        "Decoding it alone does not deduct funds, but approving the payment in your "
+        "UPI app (usually with your PIN) authorizes money to leave your account."
     )
     st.write(
         "Upload a screenshot to decode it locally. This tool does not open the link, "
@@ -870,6 +973,179 @@ with qr_tab:
                     st.info("QR decoded, but it is not a UPI payment link.")
                     st.code(qr_result["payload"], language=None, wrap_lines=True)
                     st.caption("The decoded content is shown as text only and has not been opened.")
+
+
+with voice_tab:
+    st.subheader("Voice note & audio scam detector")
+    st.write(
+        "Upload a voice note to transcribe Hindi, Punjabi, English, or mixed speech "
+        "and check for impersonation, OTP/KYC requests, payment pressure, or remote-access scams."
+    )
+    audio_file = st.file_uploader(
+        "Choose an audio file",
+        type=["mp3", "wav", "ogg", "m4a"],
+        key="voice_note_upload",
+        help="Maximum audio size is 15 MB.",
+    )
+    if audio_file is not None:
+        st.warning(
+            "Audio is sent to Google Gemini only when you click Analyze voice note. "
+            "Do not upload private recordings without permission."
+        )
+        audio_mime_types = {
+            "mp3": "audio/mpeg",
+            "wav": "audio/wav",
+            "ogg": "audio/ogg",
+            "m4a": "audio/mp4",
+        }
+        audio_suffix = audio_file.name.rsplit(".", 1)[-1].lower()
+        if audio_file.size > MAX_AUDIO_BYTES:
+            st.error("Audio file is larger than 15 MB. Choose a smaller recording.")
+        elif st.button("Analyze voice note", type="primary", key="analyze_voice_note"):
+            gemini_key = get_secret("GEMINI_API_KEY")
+            if not gemini_key:
+                st.error(
+                    "Voice transcription needs GEMINI_API_KEY. Message scanning still "
+                    "works with local rules when Gemini is not configured."
+                )
+            else:
+                try:
+                    with st.spinner("Transcribing and checking the voice note..."):
+                        st.session_state.audio_result = transcribe_and_analyze_audio(
+                            build_genai_client(gemini_key),
+                            audio_file.getvalue(),
+                            audio_mime_types[audio_suffix],
+                        )
+                except Exception as error:
+                    st.session_state.audio_result = None
+                    st.error(f"Gemini could not analyze this audio: {str(error)[:300]}")
+
+    if st.session_state.audio_result:
+        audio_result = st.session_state.audio_result
+        st.session_state.transcribed_voice_note = audio_result["transcript"]
+        audio_alert = {
+            "Low": st.success,
+            "Medium": st.warning,
+            "High": st.error,
+        }[audio_result["risk_level"]]
+        audio_alert(f"Voice-note risk: {audio_result['risk_level']}")
+        st.markdown("#### Transcript")
+        st.text_area(
+            "Transcribed audio",
+            height=180,
+            disabled=True,
+            key="transcribed_voice_note",
+        )
+        st.markdown("#### Signals and safety guidance")
+        st.write(audio_result["explanation"])
+        for signal in audio_result["signals"]:
+            st.markdown(f"- {html.escape(signal)}")
+        for step in audio_result["safety_steps"]:
+            st.markdown(f"- {html.escape(step)}")
+        st.caption("AI transcription can be inaccurate. Verify important claims independently.")
+
+
+with emergency_tab:
+    st.subheader("Post-click triage & recovery")
+    st.error(
+        "If money was debited, contact your bank and call India’s cyber-fraud helpline "
+        "**1930 immediately**. Report at cybercrime.gov.in as soon as possible."
+    )
+    scenario = st.selectbox(
+        "What happened?",
+        [
+            "Clicked a link only",
+            "Installed an APK or screen-sharing app",
+            "Entered password/OTP/card details",
+            "Money already debited",
+        ],
+        key="triage_scenario",
+    )
+    st.markdown("#### Containment checklist")
+    steps = triage_steps(scenario)
+    completed = 0
+    for index, step in enumerate(steps):
+        if st.checkbox(step, key=f"triage_{scenario}_{index}"):
+            completed += 1
+    st.progress(completed / len(steps))
+    st.caption(f"{completed} of {len(steps)} steps marked complete.")
+
+    st.markdown("#### Draft an incident summary")
+    st.caption(
+        "Do not enter passwords, OTPs, UPI PINs, CVV, or full card/account numbers. "
+        "Only share a transaction reference if you have it."
+    )
+    incident_date_time = st.text_input(
+        "Approximate date and time",
+        key="incident_date_time",
+        placeholder="For example: 16 Dec 2026, around 2:30 PM IST",
+    )
+    incident_provider = st.text_input(
+        "Bank or payment app (optional)",
+        key="incident_provider",
+    )
+    incident_amount = st.text_input(
+        "Amount (optional)",
+        key="incident_amount",
+    )
+    incident_utr = st.text_input(
+        "12-digit UTR / transaction reference (optional)",
+        key="incident_utr",
+        max_chars=32,
+    )
+    incident_description = st.text_area(
+        "What happened? (avoid secrets and full account details)",
+        key="incident_description",
+        height=120,
+    )
+    use_gemini_for_complaint = st.checkbox(
+        "I agree to send these incident details to Google Gemini to draft the summary.",
+        key="share_complaint_with_gemini",
+        value=False,
+    )
+    if st.button("Generate complaint summary", key="generate_complaint_summary"):
+        if incident_utr and not re.fullmatch(r"\d{12}", incident_utr.strip()):
+            st.error("The UTR/reference should be 12 digits, or leave it blank if unavailable.")
+        else:
+            incident_details = {
+                "scenario": scenario,
+                "date_time": incident_date_time,
+                "provider": incident_provider,
+                "amount": incident_amount,
+                "utr": incident_utr,
+                "description": incident_description,
+            }
+            summary = build_local_complaint_summary(incident_details)
+            if use_gemini_for_complaint:
+                gemini_key = get_secret("GEMINI_API_KEY")
+                if not gemini_key:
+                    st.warning("Gemini is not configured; generated a local template instead.")
+                else:
+                    try:
+                        summary = generate_complaint_summary_with_gemini(
+                            build_genai_client(gemini_key),
+                            summary,
+                        )
+                    except Exception as error:
+                        st.warning(
+                            "Gemini summary generation failed; using a local template. "
+                            f"Details: {str(error)[:240]}"
+                        )
+            st.session_state.complaint_summary = summary
+            st.session_state.complaint_summary_output = summary
+
+    if st.session_state.complaint_summary:
+        st.text_area(
+            "Complaint summary draft",
+            height=220,
+            disabled=True,
+            key="complaint_summary_output",
+        )
+        st.caption(
+            "Review and correct this draft before submitting it at "
+            "cybercrime.gov.in. Do not treat it as legal advice."
+        )
+
 
 st.markdown(
     """
