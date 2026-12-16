@@ -20,6 +20,64 @@ from ai_defense import (
 )
 from link_checker import check_link_with_virustotal, extract_links
 
+import os
+import sys
+import json
+import subprocess
+
+@st.cache_resource
+def ensure_cpp_binary() -> str | None:
+
+    def run_cpp_prefilter(message: str) -> dict:
+    binary = ensure_cpp_binary()
+    if not binary:
+        return {"cpp_score": 0, "entropy": 0.0, "brand": "none", "flags": []}
+    try:
+        proc = subprocess.run(
+            [binary, message],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip())
+    except Exception:
+        pass
+    return {"cpp_score": 0, "entropy": 0.0, "brand": "none", "flags": []}
+    
+    is_win = sys.platform.startswith("win")
+    out_name = "scanner_engine.exe" if is_win else "scanner_engine"
+    if not os.path.exists("scanner_engine.cpp"):
+        return None
+    if not os.path.exists(out_name):
+        try:
+            subprocess.run(
+                ["g++", "-O2", "-std=c++17", "scanner_engine.cpp", "-o", out_name],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except Exception:
+            return None
+    return out_name if is_win else f"./{out_name}"
+
+def run_cpp_prefilter(message: str) -> dict:
+    binary = ensure_cpp_binary()
+    if not binary:
+        return {"cpp_score": 0, "entropy": 0.0, "brand": "none", "flags": []}
+    try:
+        proc = subprocess.run(
+            [binary, message],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return json.loads(proc.stdout.strip())
+    except Exception:
+        pass
+    return {"cpp_score": 0, "entropy": 0.0, "brand": "none", "flags": []}
+    
 IST = ZoneInfo("Asia/Kolkata")
 MAX_AUDIO_BYTES = 15 * 1024 * 1024
 
@@ -699,6 +757,16 @@ with scanner_tab:
 
 
     if analyze:
+
+        if analyze:
+    # (Keep your existing line that reads the text box, e.g., message = ...)
+    cpp_res = run_cpp_prefilter(message)
+    if cpp_res["cpp_score"] > 0 or cpp_res["entropy"] > 0:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("⚡ C++ Pre-Filter Score", f"{cpp_res['cpp_score']}/100")
+        c2.metric("URL Shannon Entropy", f"{cpp_res['entropy']:.2f}")
+        c3.metric("Target Brand", cpp_res["brand"].upper())
+        
         cleaned = message.strip()
         if not cleaned:
             st.warning("Paste an SMS message before analyzing.")
